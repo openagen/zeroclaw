@@ -3123,6 +3123,17 @@ impl ChannelConfig for IMessageConfig {
     }
 }
 
+/// Per-room configuration for Matrix multi-room support.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MatrixRoomConfig {
+    /// Whether this room is enabled. Defaults to true.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// If true, the bot only responds when mentioned. Defaults to false.
+    #[serde(default)]
+    pub require_mention: bool,
+}
+
 /// Matrix channel configuration.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct MatrixConfig {
@@ -3140,6 +3151,10 @@ pub struct MatrixConfig {
     pub room_id: String,
     /// Allowed Matrix user IDs. Empty = deny all.
     pub allowed_users: Vec<String>,
+    /// Per-room overrides. Keys are room IDs (e.g. "!abc:matrix.org").
+    /// When absent, only `room_id` is listened to (backward compatible).
+    #[serde(default)]
+    pub rooms: HashMap<String, MatrixRoomConfig>,
 }
 
 impl ChannelConfig for MatrixConfig {
@@ -6240,6 +6255,7 @@ tool_dispatcher = "xml"
             device_id: Some("DEVICE123".into()),
             room_id: "!room123:matrix.org".into(),
             allowed_users: vec!["@user:matrix.org".into()],
+            rooms: HashMap::new(),
         };
         let json = serde_json::to_string(&mc).unwrap();
         let parsed: MatrixConfig = serde_json::from_str(&json).unwrap();
@@ -6260,6 +6276,7 @@ tool_dispatcher = "xml"
             device_id: None,
             room_id: "!abc:synapse.local".into(),
             allowed_users: vec!["@admin:synapse.local".into(), "*".into()],
+            rooms: HashMap::new(),
         };
         let toml_str = toml::to_string(&mc).unwrap();
         let parsed: MatrixConfig = toml::from_str(&toml_str).unwrap();
@@ -6364,6 +6381,7 @@ allowed_users = ["@ops:matrix.org"]
             nostr: None,
             clawdtalk: None,
             message_timeout_secs: 300,
+            rooms: HashMap::new(),
         };
         let toml_str = toml::to_string_pretty(&c).unwrap();
         let parsed: ChannelsConfig = toml::from_str(&toml_str).unwrap();
