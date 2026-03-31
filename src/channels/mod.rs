@@ -1683,7 +1683,8 @@ async fn process_channel_message(
         msg
     };
 
-    let target_channel = ctx.channels_by_name.get(&msg.channel).cloned();
+    let channel_name = msg.channel.split(':').next().unwrap_or(&msg.channel);
+    let target_channel = ctx.channels_by_name.get(channel_name).cloned();
     if let Err(err) = maybe_apply_runtime_config_update(ctx.as_ref()).await {
         tracing::warn!("Failed to apply runtime config update: {err}");
     }
@@ -2940,6 +2941,7 @@ fn collect_configured_channels(
                 mx.user_id.clone(),
                 mx.device_id.clone(),
                 config.config_path.parent().map(|path| path.to_path_buf()),
+                mx.rooms.clone(),
             )),
         });
     }
