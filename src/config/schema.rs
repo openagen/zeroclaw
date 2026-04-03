@@ -3132,6 +3132,9 @@ pub struct MatrixRoomConfig {
     /// If true, the bot only responds when mentioned. Defaults to false.
     #[serde(default)]
     pub require_mention: bool,
+    /// If true, replies are sent as Matrix threads. Defaults to true.
+    #[serde(default = "default_true")]
+    pub use_threads: bool,
 }
 
 /// Matrix channel configuration.

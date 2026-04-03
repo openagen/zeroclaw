@@ -575,12 +575,19 @@ impl Channel for MatrixChannel {
 
         let mut content = RoomMessageEventContent::text_markdown(&message.content);
 
-        if let Some(ref thread_ts) = message.thread_ts {
-            if let Ok(thread_root) = thread_ts.parse::<OwnedEventId>() {
-                content.relates_to = Some(Relation::Thread(Thread::plain(
-                    thread_root.clone(),
-                    thread_root,
-                )));
+        let use_threads = self.room_configs
+            .get(&target_room_id)
+            .map(|cfg| cfg.use_threads)
+            .unwrap_or(true);
+
+        if use_threads {
+            if let Some(ref thread_ts) = message.thread_ts {
+                if let Ok(thread_root) = thread_ts.parse::<OwnedEventId>() {
+                    content.relates_to = Some(Relation::Thread(Thread::plain(
+                        thread_root.clone(),
+                        thread_root,
+                    )));
+                }
             }
         }
 
