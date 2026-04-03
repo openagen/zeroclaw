@@ -1,4 +1,5 @@
 use crate::channels::traits::{Channel, ChannelMessage, SendMessage};
+use crate::config::schema::MatrixRoomConfig;
 use async_trait::async_trait;
 use matrix_sdk::{
     authentication::matrix::MatrixSession,
@@ -6,6 +7,7 @@ use matrix_sdk::{
     ruma::{
         events::reaction::ReactionEventContent,
         events::relation::{Annotation, InReplyTo, Thread},
+        events::room::message::Relation,
         events::room::message::{
             MessageType, OriginalSyncRoomMessageEvent, RoomMessageEventContent,
         },
@@ -38,6 +40,8 @@ pub struct MatrixChannel {
     http_client: Client,
     reaction_events: Arc<RwLock<HashMap<String, String>>>,
     voice_mode: Arc<AtomicBool>,
+    room_configs: HashMap<String, MatrixRoomConfig>,
+    bot_display_name: Arc<RwLock<Option<String>>>,
 }
 
 impl std::fmt::Debug for MatrixChannel {
@@ -138,6 +142,7 @@ impl MatrixChannel {
             owner_hint,
             device_id_hint,
             None,
+            HashMap::new(),
         )
     }
 
@@ -149,6 +154,7 @@ impl MatrixChannel {
         owner_hint: Option<String>,
         device_id_hint: Option<String>,
         zeroclaw_dir: Option<PathBuf>,
+        room_configs: HashMap<String, MatrixRoomConfig>,
     ) -> Self {
         let homeserver = homeserver.trim_end_matches('/').to_string();
         let access_token = access_token.trim().to_string();
@@ -172,6 +178,8 @@ impl MatrixChannel {
             http_client: Client::new(),
             reaction_events: Arc::new(RwLock::new(HashMap::new())),
             voice_mode: Arc::new(AtomicBool::new(false)),
+            room_configs,
+            bot_display_name: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -567,12 +575,19 @@ impl Channel for MatrixChannel {
 
         let mut content = RoomMessageEventContent::text_markdown(&message.content);
 
-        if let Some(ref thread_ts) = message.thread_ts {
-            if let Ok(thread_root) = thread_ts.parse::<OwnedEventId>() {
-                content.relates_to = Some(Relation::Thread(Thread::plain(
-                    thread_root.clone(),
-                    thread_root,
-                )));
+        let use_threads = self.room_configs
+            .get(&target_room_id)
+            .map(|cfg| cfg.use_threads)
+            .unwrap_or(true);
+
+        if use_threads {
+            if let Some(ref thread_ts) = message.thread_ts {
+                if let Ok(thread_root) = thread_ts.parse::<OwnedEventId>() {
+                    content.relates_to = Some(Relation::Thread(Thread::plain(
+                        thread_root.clone(),
+                        thread_root,
+                    )));
+                }
             }
         }
 
@@ -681,11 +696,29 @@ impl Channel for MatrixChannel {
 
         let _ = client.sync_once(SyncSettings::new()).await;
 
-        tracing::info!(
-            "Matrix channel listening on room {} (configured as {})...",
-            target_room_id,
-            self.room_id
-        );
+        // Resolve bot display name for mention detection
+        if let Ok(Some(name)) = client.account().get_display_name().await {
+            *self.bot_display_name.write().await = Some(name);
+        }
+
+        if self.room_configs.is_empty() {
+            tracing::info!(
+                "Matrix channel listening on room {} (configured as {})...",
+                target_room_id,
+                self.room_id
+            );
+        } else {
+            let enabled: Vec<_> = self.room_configs.iter()
+                .filter(|(_, cfg)| cfg.enabled)
+                .map(|(id, _)| id.as_str())
+                .collect();
+            tracing::info!(
+                "Matrix channel listening on {} rooms (default: {}): {:?}",
+                enabled.len(),
+                self.room_id,
+                enabled
+            );
+        }
 
         let recent_event_cache = Arc::new(Mutex::new((
             std::collections::VecDeque::new(),
@@ -700,6 +733,8 @@ impl Channel for MatrixChannel {
         let homeserver_for_handler = self.homeserver.clone();
         let access_token_for_handler = self.access_token.clone();
         let voice_mode_for_handler = Arc::clone(&self.voice_mode);
+        let room_configs_for_handler = self.room_configs.clone();
+        let bot_display_name_for_handler = Arc::clone(&self.bot_display_name);
 
         client.add_event_handler(move |event: OriginalSyncRoomMessageEvent, room: Room| {
             let tx = tx_handler.clone();
@@ -710,13 +745,25 @@ impl Channel for MatrixChannel {
             let homeserver = homeserver_for_handler.clone();
             let access_token = access_token_for_handler.clone();
             let voice_mode = Arc::clone(&voice_mode_for_handler);
+            let room_configs = room_configs_for_handler.clone();
+            let bot_display_name = Arc::clone(&bot_display_name_for_handler);
 
             async move {
-                if false
-                /* multi-room: room_id filter disabled */
-                {
-                    return;
-                }
+                // Multi-room: filter events by room config
+                let event_room_id = room.room_id().to_string();
+                let room_config = if room_configs.is_empty() {
+                    // Single-room mode: only accept the configured target room
+                    if room.room_id() != target_room {
+                        return;
+                    }
+                    None
+                } else {
+                    // Multi-room mode: check room map
+                    match room_configs.get(&event_room_id) {
+                        Some(cfg) if cfg.enabled => Some(cfg.clone()),
+                        _ => return, // room not in config or disabled
+                    }
+                };
 
                 if event.sender == my_user_id {
                     return;
@@ -847,6 +894,20 @@ impl Channel for MatrixChannel {
 
                 if !MatrixChannel::has_non_empty_body(&body) {
                     return;
+                }
+
+                // Per-room mention check
+                if let Some(ref cfg) = room_config {
+                    if cfg.require_mention {
+                        let mentioned = body.contains(my_user_id.as_str())
+                            || bot_display_name.read().await
+                                .as_ref()
+                                .map(|name| body.to_lowercase().contains(&name.to_lowercase()))
+                                .unwrap_or(false);
+                        if !mentioned {
+                            return;
+                        }
+                    }
                 }
 
                 let event_id = event.event_id.to_string();

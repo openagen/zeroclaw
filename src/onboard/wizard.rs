@@ -4011,6 +4011,7 @@ fn setup_channels() -> Result<ChannelsConfig> {
                     device_id: detected_device_id,
                     room_id,
                     allowed_users,
+                    rooms: std::collections::HashMap::new(),
                 });
             }
             ChannelMenuChoice::Signal => {
