@@ -31,44 +31,83 @@
     clippy::unnecessary_map_or,
     clippy::unused_self,
     clippy::cast_precision_loss,
-    clippy::unnecessary_wraps,
-    dead_code
+    clippy::unnecessary_wraps
 )]
 
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "agent-runtime")]
 pub mod agent;
+#[cfg(feature = "agent-runtime")]
 pub(crate) mod approval;
+#[cfg(feature = "agent-runtime")]
 pub(crate) mod auth;
+#[cfg(feature = "agent-runtime")]
 pub mod channels;
+pub mod commands;
 pub mod config;
+#[cfg(feature = "agent-runtime")]
 pub(crate) mod cost;
-pub(crate) mod cron;
+#[cfg(feature = "agent-runtime")]
+pub mod cron;
+#[cfg(feature = "agent-runtime")]
 pub(crate) mod daemon;
+#[cfg(feature = "agent-runtime")]
 pub(crate) mod doctor;
+#[cfg(feature = "gateway")]
 pub mod gateway;
+#[cfg(feature = "agent-runtime")]
+pub mod hands;
+#[cfg(feature = "agent-runtime")]
 pub(crate) mod hardware;
+#[cfg(feature = "agent-runtime")]
 pub(crate) mod health;
+#[cfg(feature = "agent-runtime")]
 pub(crate) mod heartbeat;
+#[cfg(feature = "agent-runtime")]
 pub mod hooks;
-pub(crate) mod identity;
+#[cfg(feature = "agent-runtime")]
 pub(crate) mod integrations;
 pub mod memory;
-pub(crate) mod migration;
+#[cfg(feature = "agent-runtime")]
 pub(crate) mod multimodal;
+#[cfg(feature = "agent-runtime")]
+pub mod nodes;
+#[cfg(feature = "agent-runtime")]
 pub mod observability;
+#[cfg(feature = "agent-runtime")]
 pub(crate) mod onboard;
+#[cfg(feature = "agent-runtime")]
 pub mod peripherals;
+#[cfg(feature = "agent-runtime")]
+pub mod platform;
 pub mod providers;
+#[cfg(feature = "agent-runtime")]
 pub mod rag;
-pub mod runtime;
+#[cfg(feature = "agent-runtime")]
+pub mod routines;
+#[cfg(feature = "agent-runtime")]
 pub(crate) mod security;
+#[cfg(feature = "agent-runtime")]
 pub(crate) mod service;
+#[cfg(feature = "agent-runtime")]
 pub(crate) mod skills;
+#[cfg(feature = "agent-runtime")]
+pub mod sop;
+#[cfg(feature = "agent-runtime")]
 pub mod tools;
+#[cfg(feature = "agent-runtime")]
+pub(crate) mod trust;
+#[cfg(feature = "tui-onboarding")]
+pub mod tui;
+#[cfg(feature = "agent-runtime")]
 pub(crate) mod tunnel;
-pub(crate) mod util;
+#[cfg(feature = "agent-runtime")]
+pub mod verifiable_intent;
+
+#[cfg(feature = "plugins-wasm")]
+pub mod plugins;
 
 pub use config::Config;
 
@@ -153,6 +192,15 @@ pub enum ServiceCommands {
     Status,
     /// Uninstall daemon service unit
     Uninstall,
+    /// Tail daemon service logs
+    Logs {
+        /// Number of lines to show (default: 50)
+        #[arg(short = 'n', long, default_value = "50")]
+        lines: usize,
+        /// Follow log output (like tail -f)
+        #[arg(short, long)]
+        follow: bool,
+    },
 }
 
 /// Channel management subcommands
@@ -202,6 +250,31 @@ Examples:
         /// Telegram identity to allow (username without '@' or numeric user ID)
         identity: String,
     },
+    /// Send a message to a configured channel
+    #[command(long_about = "\
+Send a one-off message to a configured channel.
+
+Sends a text message through the specified channel without starting \
+the full agent loop. Useful for scripted notifications, hardware \
+sensor alerts, and automation pipelines.
+
+The --channel-id selects the channel by its config section name \
+(e.g. 'telegram', 'discord', 'slack'). The --recipient is the \
+platform-specific destination (e.g. a Telegram chat ID).
+
+Examples:
+  zeroclaw channel send 'Someone is near your device.' --channel-id telegram --recipient 123456789
+  zeroclaw channel send 'Build succeeded!' --channel-id discord --recipient 987654321")]
+    Send {
+        /// Message text to send
+        message: String,
+        /// Channel config name (e.g. telegram, discord, slack)
+        #[arg(long)]
+        channel_id: String,
+        /// Recipient identifier (platform-specific, e.g. Telegram chat ID)
+        #[arg(long)]
+        recipient: String,
+    },
 }
 
 /// Skills management subcommands
@@ -223,6 +296,14 @@ pub enum SkillCommands {
     Remove {
         /// Skill name to remove
         name: String,
+    },
+    /// Run TEST.sh validation for a skill (or all skills)
+    Test {
+        /// Skill name to test; omit for all skills
+        name: Option<String>,
+        /// Show verbose output
+        #[arg(long)]
+        verbose: bool,
     },
 }
 
@@ -255,15 +336,22 @@ Times are evaluated in UTC by default; use --tz with an IANA \
 timezone name to override.
 
 Examples:
-  zeroclaw cron add '0 9 * * 1-5' 'Good morning' --tz America/New_York
-  zeroclaw cron add '*/30 * * * *' 'Check system health'")]
+  zeroclaw cron add '0 9 * * 1-5' 'Good morning' --tz America/New_York --agent
+  zeroclaw cron add '*/30 * * * *' 'Check system health' --agent
+  zeroclaw cron add '*/5 * * * *' 'echo ok'")]
     Add {
         /// Cron expression
         expression: String,
         /// Optional IANA timezone (e.g. America/Los_Angeles)
         #[arg(long)]
         tz: Option<String>,
-        /// Command to run
+        /// Treat the argument as an agent prompt instead of a shell command
+        #[arg(long)]
+        agent: bool,
+        /// Restrict agent cron jobs to the specified tool names (repeatable, agent-only)
+        #[arg(long = "allowed-tool")]
+        allowed_tools: Vec<String>,
+        /// Command (shell) or prompt (agent) to run
         command: String,
     },
     /// Add a one-shot scheduled task at an RFC3339 timestamp
@@ -278,7 +366,13 @@ Examples:
     AddAt {
         /// One-shot timestamp in RFC3339 format
         at: String,
-        /// Command to run
+        /// Treat the argument as an agent prompt instead of a shell command
+        #[arg(long)]
+        agent: bool,
+        /// Restrict agent cron jobs to the specified tool names (repeatable, agent-only)
+        #[arg(long = "allowed-tool")]
+        allowed_tools: Vec<String>,
+        /// Command (shell) or prompt (agent) to run
         command: String,
     },
     /// Add a fixed-interval scheduled task
@@ -293,7 +387,13 @@ Examples:
     AddEvery {
         /// Interval in milliseconds
         every_ms: u64,
-        /// Command to run
+        /// Treat the argument as an agent prompt instead of a shell command
+        #[arg(long)]
+        agent: bool,
+        /// Restrict agent cron jobs to the specified tool names (repeatable, agent-only)
+        #[arg(long = "allowed-tool")]
+        allowed_tools: Vec<String>,
+        /// Command (shell) or prompt (agent) to run
         command: String,
     },
     /// Add a one-shot delayed task (e.g. "30m", "2h", "1d")
@@ -310,7 +410,13 @@ Examples:
     Once {
         /// Delay duration
         delay: String,
-        /// Command to run
+        /// Treat the argument as an agent prompt instead of a shell command
+        #[arg(long)]
+        agent: bool,
+        /// Restrict agent cron jobs to the specified tool names (repeatable, agent-only)
+        #[arg(long = "allowed-tool")]
+        allowed_tools: Vec<String>,
+        /// Command (shell) or prompt (agent) to run
         command: String,
     },
     /// Remove a scheduled task
@@ -343,6 +449,9 @@ Examples:
         /// New job name
         #[arg(long)]
         name: Option<String>,
+        /// Replace the agent job allowlist with the specified tool names (repeatable)
+        #[arg(long = "allowed-tool")]
+        allowed_tools: Vec<String>,
     },
     /// Pause a scheduled task
     Pause {
@@ -498,4 +607,21 @@ Examples:
     },
     /// Flash ZeroClaw firmware to Nucleo-F401RE (builds + probe-rs run)
     FlashNucleo,
+}
+
+/// SOP management subcommands
+#[derive(Subcommand, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum SopCommands {
+    /// List loaded SOPs
+    List,
+    /// Validate SOP definitions
+    Validate {
+        /// SOP name to validate (all if omitted)
+        name: Option<String>,
+    },
+    /// Show details of an SOP
+    Show {
+        /// Name of the SOP to show
+        name: String,
+    },
 }

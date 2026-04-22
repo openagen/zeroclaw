@@ -2,7 +2,7 @@
 
 This page defines the fastest supported path to install and initialize ZeroClaw.
 
-Last verified: **February 20, 2026**.
+Last verified: **April 12, 2026**.
 
 ## Option 0: Homebrew (macOS/Linuxbrew)
 
@@ -18,53 +18,12 @@ cd zeroclaw
 ./install.sh
 ```
 
-What it does by default:
+What it does:
 
-1. `cargo build --release --locked`
-2. `cargo install --path . --force --locked`
-
-### Resource preflight and pre-built flow
-
-Source builds typically require at least:
-
-- **2 GB RAM + swap**
-- **6 GB free disk**
-
-When resources are constrained, bootstrap now attempts a pre-built binary first.
-
-```bash
-./install.sh --prefer-prebuilt
-```
-
-To require binary-only installation and fail if no compatible release asset exists:
-
-```bash
-./install.sh --prebuilt-only
-```
-
-To bypass pre-built flow and force source compilation:
-
-```bash
-./install.sh --force-source-build
-```
-
-## Dual-mode bootstrap
-
-Default behavior is **app-only** (build/install ZeroClaw) and expects existing Rust toolchain.
-
-For fresh machines, enable environment bootstrap explicitly:
-
-```bash
-./install.sh --install-system-deps --install-rust
-```
-
-Notes:
-
-- `--install-system-deps` installs compiler/build prerequisites (may require `sudo`).
-- `--install-rust` installs Rust via `rustup` when missing.
-- `--prefer-prebuilt` tries release binary download first, then falls back to source build.
-- `--prebuilt-only` disables source fallback.
-- `--force-source-build` disables pre-built flow entirely.
+1. Installs Rust via rustup if missing
+2. Validates Rust version against project MSRV
+3. `cargo install --path . --locked --force`
+4. Runs `zeroclaw onboard` (interactive setup wizard)
 
 ## Option B: Remote one-liner
 
@@ -74,57 +33,73 @@ curl -fsSL https://raw.githubusercontent.com/zeroclaw-labs/zeroclaw/master/insta
 
 For high-security environments, prefer Option A so you can review the script before execution.
 
-If you run Option B outside a repository checkout, the install script automatically clones a temporary workspace, builds, installs, and then cleans it up.
-
-## Optional onboarding modes
-
-### Containerized onboarding (Docker)
+## Build profiles
 
 ```bash
-./install.sh --docker
+./install.sh                                          # full (default features)
+./install.sh --minimal                                # kernel only (~6.6MB)
+./install.sh --minimal --features agent-runtime,channel-discord  # custom
 ```
 
-This builds a local ZeroClaw image and launches onboarding inside a container while
-persisting config/workspace to `./.zeroclaw-docker`.
+`--minimal` builds the kernel: config, providers, memory, CLI chat. No agent runtime, no channels, no gateway. Ideal for SBCs and containers.
 
-Container CLI defaults to `docker`. If Docker CLI is unavailable and `podman` exists,
-the installer auto-falls back to `podman`. You can also set `ZEROCLAW_CONTAINER_CLI`
-explicitly (for example: `ZEROCLAW_CONTAINER_CLI=podman ./install.sh --docker`).
+`--features` selects specific features. Works alone (adds to defaults) or with `--minimal` (builds from scratch).
 
-For Podman, the installer runs with `--userns keep-id` and `:Z` volume labels so
-workspace/config mounts remain writable inside the container.
-
-If you add `--skip-build`, the installer skips local image build. It first tries the local
-Docker tag (`ZEROCLAW_DOCKER_IMAGE`, default: `zeroclaw-bootstrap:local`); if missing,
-it pulls `ghcr.io/zeroclaw-labs/zeroclaw:latest` and tags it locally before running.
-
-### Quick onboarding (non-interactive)
+To see all available features:
 
 ```bash
-./install.sh --onboard --api-key "sk-..." --provider openrouter
+./install.sh --list-features
 ```
 
-Or with environment variables:
+## Testing in isolation
+
+Use `--prefix` to install everything into a scratch directory without touching your home:
 
 ```bash
-ZEROCLAW_API_KEY="sk-..." ZEROCLAW_PROVIDER="openrouter" ./install.sh --onboard
+./install.sh --prefix /tmp/zc-test --skip-onboard
+/tmp/zc-test/.cargo/bin/zeroclaw --version
+
+# Clean up
+rm -rf /tmp/zc-test
 ```
 
-### Interactive onboarding
+Use `--dry-run` to preview what would happen without building:
 
 ```bash
-./install.sh --interactive-onboard
+./install.sh --dry-run --minimal --features agent-runtime,channel-discord
 ```
 
-## Useful flags
+## Skip onboarding
 
-- `--install-system-deps`
-- `--install-rust`
-- `--skip-build` (in `--docker` mode: use local image if present, otherwise pull `ghcr.io/zeroclaw-labs/zeroclaw:latest`)
-- `--skip-install`
-- `--provider <id>`
+```bash
+./install.sh --skip-onboard
+```
 
-See all options:
+Configure later with `zeroclaw onboard`.
+
+## Uninstall
+
+```bash
+./install.sh --uninstall
+```
+
+Removes the binary and optionally the config/data directory (`~/.zeroclaw/`).
+
+## Pre-built binaries
+
+For pre-built release binaries (no compilation required):
+
+```bash
+gh release download --repo zeroclaw-labs/zeroclaw --pattern "zeroclaw-$(uname -m)*"
+```
+
+Or download from [GitHub Releases](https://github.com/zeroclaw-labs/zeroclaw/releases/latest).
+
+## Docker
+
+See the `docker-compose.yml` at the repository root for containerized deployment.
+
+## All flags
 
 ```bash
 ./install.sh --help
@@ -132,7 +107,7 @@ See all options:
 
 ## Related docs
 
-- [README.md](../README.md)
+- [README.md](../../README.md)
 - [commands-reference.md](../reference/cli/commands-reference.md)
 - [providers-reference.md](../reference/api/providers-reference.md)
 - [channels-reference.md](../reference/api/channels-reference.md)

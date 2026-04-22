@@ -2,20 +2,41 @@
 
 Thanks for your interest in contributing to ZeroClaw! This guide will help you get started.
 
+---
+
+## ⚠️ Branch Migration Notice (March 2026)
+
+**`master` is the ONLY default branch. The `main` branch no longer exists.**
+
+If you have an existing fork or local clone that tracks `main`, you **must** update it:
+
+```bash
+# Update your local clone to track master
+git checkout master
+git branch -D main 2>/dev/null          # delete local main if it exists
+git remote set-head origin master
+git fetch origin --prune                 # remove stale remote refs
+
+# If your fork still has a main branch, delete it
+git push origin --delete main 2>/dev/null
+```
+
+All PRs must target **`master`**. PRs targeting `main` will be rejected.
+
+**Background:** ZeroClaw previously used `main` in some documentation and scripts, which caused 404 errors, broken CI refs, and contributor confusion (see [#2929](https://github.com/zeroclaw-labs/zeroclaw/issues/2929), [#3061](https://github.com/zeroclaw-labs/zeroclaw/issues/3061), [#3194](https://github.com/zeroclaw-labs/zeroclaw/pull/3194)). As of March 2026, all references have been corrected, stale branches cleaned up, and the `main` branch permanently deleted.
+
+---
+
 ## Branching Model
 
-> **Important — `master` is the default branch.**
->
-> ZeroClaw uses **`master`** as its single source-of-truth branch. The `main` branch has been removed.
->
-> Previously, some documentation and scripts referenced a `main` branch, which caused 404 errors and contributor confusion (see [#2929](https://github.com/zeroclaw-labs/zeroclaw/issues/2929), [#3061](https://github.com/zeroclaw-labs/zeroclaw/issues/3061), [#3194](https://github.com/zeroclaw-labs/zeroclaw/pull/3194)). As of March 2026, all references have been corrected and the `main` branch deleted.
+> **`master`** is the single source-of-truth branch.
 >
 > **How contributors should work:**
 > 1. Fork the repository
 > 2. Create a `feat/*` or `fix/*` branch from `master`
 > 3. Open a PR targeting `master`
 >
-> Do **not** create or push to a `main` branch.
+> Do **not** create or push to a `main` branch. There is no `main` branch — it will not work.
 
 ## First-Time Contributors
 
@@ -366,6 +387,56 @@ Use these quick examples to align implementation choices before opening a PR.
 - **Bad**: config key changes without migration notes.
 - **Good**: config/schema changes include defaults, compatibility impact, migration steps, and rollback guidance.
 
+## Config Schema Versioning and Migrations
+
+ZeroClaw uses a forward-only schema versioning system for `config.toml`. This section
+explains when and how to create a migration.
+
+### When a migration IS needed
+
+A schema version bump is required when you **rename, move, or remove** an existing
+config prop. Examples:
+
+- Renaming `room_id` to something else
+- Moving a prop from one section to another
+- Removing a deprecated prop entirely
+
+### When a migration is NOT needed
+
+Adding a new config prop does **not** require a schema version bump. Use
+`#[serde(default)]` on the new field and it will be filled with its default value
+when loading older config files. This is the common case.
+
+### How the migration system works
+
+1. `crates/zeroclaw-config/src/migration.rs` contains `V1Compat`, a wrapper struct
+   that uses `#[serde(flatten)]` to deserialize both old-format and current-format
+   TOML into a single pass. Old fields live on `V1Compat`; current fields land on
+   `Config`.
+2. `V1Compat::into_config()` moves old field values into their new locations on
+   `Config` using typed field access — no string-based key manipulation. All call
+   sites use `config.providers.*` directly.
+3. For schema versions beyond V2, add `fn vN_to_vM(&mut Config)` functions that
+   mutate the `Config` struct directly.
+
+### How to add a new migration step
+
+1. Bump `CURRENT_SCHEMA_VERSION` in `crates/zeroclaw-config/src/migration.rs`.
+2. If the old field was on `V1Compat`, update the `migrate_providers()` or similar
+   method. If the change is between V2+ layouts, add a new `fn vN_to_vM(&mut Config)`
+   and call it from `into_config()` after the schema version check.
+3. Add tests in `tests/component/config_migration.rs` that:
+   - Deserialize a TOML string with the old layout
+   - Assert the migrated `Config` has values in the new locations
+   - Assert the old locations are empty/cleared
+4. Run `cargo test --test component -- config_migration` to verify.
+
+### `zeroclaw config migrate`
+
+Users can run `zeroclaw config migrate` to rewrite their on-disk `config.toml` to the
+current schema version. This command uses `toml_edit` to preserve comments and
+formatting while making structural changes.
+
 ## How to Add a New Provider
 
 Create `src/providers/your_provider.rs`:
@@ -433,6 +504,75 @@ impl Channel for YourChannel {
     async fn health_check(&self) -> bool { true }
 }
 ```
+
+## How to Mark Config Fields as Secrets
+
+ZeroClaw uses a `#[derive(Configurable)]` proc macro to automatically handle secret
+field discovery, encryption, decryption, and CLI management. When adding a new
+channel, provider, or integration with sensitive fields (API keys, tokens, passwords):
+
+1. Add `Configurable` and `Default` to the derive list, `#[prefix]` on the struct,
+   and an `enabled` field:
+
+```rust
+use zeroclaw_macros::Configurable;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Configurable)]
+#[prefix = "channels.your-channel"]
+pub struct YourChannelConfig {
+    /// Whether this channel is active (must be explicitly enabled). Default: false.
+    #[serde(default)]
+    pub enabled: bool,
+    #[secret]
+    pub bot_token: String,
+    #[secret]
+    pub webhook_secret: Option<String>,
+    // Non-secret fields — no annotation needed
+    pub room_id: String,
+}
+```
+
+2. If your struct is nested inside a parent (e.g., `ChannelsConfig`), add `#[nested]`
+   on the parent's field so the tree traversal finds it:
+
+```rust
+pub struct ChannelsConfig {
+    #[nested]
+    pub your_channel: Option<YourChannelConfig>,
+}
+```
+
+That's it. The `#[secret]` annotation automatically:
+- Includes the field in `zeroclaw config list --secrets`
+- Makes it settable via `zeroclaw config set channels.your-channel.bot-token`
+- Encrypts it on config save and decrypts on load
+- Converts the field name from `snake_case` to `kebab-case` in the CLI
+
+Field names are derived automatically: `bot_token` on a struct with
+`#[prefix = "channels.your-channel"]` becomes `channels.your-channel.bot-token`.
+
+### Adding enum fields
+
+If your config struct has an enum field (e.g. `stream_mode: StreamMode`), the enum
+type must implement `HasPropKind`. Add it to the `impl_enum_prop_kind!` block in
+`src/config/schema.rs`:
+
+```rust
+impl_enum_prop_kind!(
+    // ... existing enums ...
+    YourNewEnum,
+);
+```
+
+If the enum is defined outside `schema.rs`, add the impl at the enum's definition site:
+
+```rust
+impl crate::config::HasPropKind for YourNewEnum {
+    const PROP_KIND: crate::config::PropKind = crate::config::PropKind::Enum;
+}
+```
+
+The compiler will error if this is missing — the error names the trait and the type.
 
 ## How to Add a New Observer
 
@@ -559,4 +699,3 @@ Recommended scope keys in commit titles:
 ## License
 
 By contributing, you agree that your contributions will be licensed under the MIT License.
-# Contributing Guide Update
